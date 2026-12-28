@@ -260,7 +260,7 @@ async function generateRichExplanation(opts: {
       const raw = await opts.llmComplete({
         system: ENRICH_SYSTEM_PROMPT,
         prompt,
-        maxTokens: 6000,
+        maxTokens: 12000,
       });
       const obj = extractJsonBlock(raw) as Record<string, unknown>;
       const exp: ProposalExplanation = {
