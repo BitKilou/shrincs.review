@@ -129,6 +129,12 @@ fn review_args_validate_draft_documents_task_omission_on_r_branches() {
         task_docs.contains("full branch name"),
         "task description should keep branch and task arguments distinct: {task_docs}"
     );
+    // Branch names and PR titles are protocol 6.4; protocol 7.2 is "Judge independently".
+    let title_docs = properties["pr_title"]["description"].as_str().unwrap_or("");
+    assert!(
+        title_docs.contains("protocol 6.4 format") && !title_docs.contains("7.2"),
+        "pr_title description should cite protocol 6.4 for the title format: {title_docs}"
+    );
 }
 
 #[test]
@@ -301,7 +307,7 @@ fn review_args_assigned_task_branches_keep_their_task_binding() {
     )
     .unwrap_err();
     assert!(
-        matches!(bare_branch, ToolError::InvalidParams(ref message) if message.contains("branch") && message.contains("not a recognised PR branch")),
+        matches!(bare_branch, ToolError::InvalidParams(ref message) if message.contains("branch") && message.contains("not a recognised PR branch (protocol 6.4)")),
         "{bare_branch:?}"
     );
 }

@@ -1111,7 +1111,7 @@
      },
      "pr_title": {
       "type": "string",
-      "description": "Optional PR title to pre-check Protocol F5 notification lint, §7.2 format, ID agreement, and the 70-character summary cap.",
+      "description": "Optional PR title to pre-check Protocol F5 notification lint, protocol 6.4 format, ID agreement, and the 70-character summary cap.",
       "minLength": 1,
       "maxLength": 300
      },

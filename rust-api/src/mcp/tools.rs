@@ -1579,7 +1579,7 @@ fn draft_branch_context(a: &Object) -> ToolResult<(Option<ParsedBranch>, Option<
         let info = task.map(|t| BranchInfo { kind: if t == "unsolicited-finding" { "finding" } else { "deliverable" }, task: Some(t.to_owned()), lease: None });
         return Ok((None, info));
     };
-    let Some(parsed) = parse_branch_full(name) else { return refuse("branch: not a recognised PR branch (protocol 7.2)") };
+    let Some(parsed) = parse_branch_full(name) else { return refuse("branch: not a recognised PR branch (protocol 6.4)") };
     match task.filter(|t| parsed.info.task.as_deref() != Some(*t)) {
         Some(t) => refuse(format!("task: {t} does not match branch task {}", parsed.info.task.as_deref().unwrap_or("none"))),
         None => {
