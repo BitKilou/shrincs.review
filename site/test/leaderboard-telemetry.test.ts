@@ -7,6 +7,7 @@ import {
   computePersonVelocity,
   computeWorkSplit,
   formatActiveSpan,
+  ledgerRootEvent,
 } from "../src/lib/leaderboard-telemetry.ts";
 
 function entry(
@@ -153,5 +154,27 @@ describe("leaderboard joined date, velocity qualification, and work split", () =
     expect(split.totalCp).toBe(800);
     expect(split.findingsCp).toBe(800);
     expect(split.reviewsCp).toBe(0);
+  });
+
+  it("names the event a row pays or takes back: its own, the reversed entry's, or the one its note names", () => {
+    const entries: SnapshotLedgerEntry[] = [
+      entry(1, 25, "graveyard-mission-check", "GRV-000001", "2026-12-30T10:00:00Z"),
+      entry(2, -25, "reversal", "GRV-000001", "2026-12-30T20:00:00Z", 1),
+      // A reversal of a reversal still leads back to the first entry.
+      entry(3, 25, "reconcile-adjust", "GRV-000001", "2026-12-31T08:00:00Z", 2),
+      { ...entry(4, -25, "reconcile-adjust", "GRV-000002", "2026-12-31T09:00:00Z", null), note: "reversal-of:graveyard-mission-check" },
+      // No linked entry and no note: the row keeps its own event.
+      entry(5, -25, "reconcile-adjust", "GRV-000003", "2026-12-31T10:00:00Z", null),
+      entry(6, 300, "finding-accepted", "FND-000004", "2026-12-31T11:00:00Z"),
+    ];
+    const bySeq = new Map(entries.map((e) => [e.seq, e]));
+    expect(entries.map((e) => ledgerRootEvent(e, bySeq))).toEqual([
+      "graveyard-mission-check",
+      "graveyard-mission-check",
+      "graveyard-mission-check",
+      "graveyard-mission-check",
+      "reconcile-adjust",
+      "finding-accepted",
+    ]);
   });
 });

@@ -19,9 +19,10 @@ import { loadProtocolBuild } from "./protocol-build.ts";
 import { subjectsOf, type SubjectKey } from "./subject.ts";
 import {
   VELOCITY_MIN_HOURS, VELOCITY_MIN_ITEMS, buildEffectiveAtBySeq, classifySplitBucket, classifyTrackEvent, computePersonVelocity, computeWorkSplit,
-  isInPrizeWindow, isInRollingWindow, resolveRootEntry, rollingWindowSinceMs,
+  isInPrizeWindow, isInRollingWindow, ledgerRootEvent, resolveRootEntry, rollingWindowSinceMs,
   type TrackKey, type WorkSplit,
 } from "./leaderboard-telemetry.ts";
+import { PRIZE_EXCLUDED_EVENTS, prizeBasisForStart, type PrizeBasis } from "./prizes.ts";
 import {
   deriveProofStatus,
   type ProofDesignationLike, type ProofDisplayStatus, type ProofStatusInput,
@@ -1671,7 +1672,10 @@ export { sha256 } from "./protocol-build.ts";
 
 export interface PrizeStandingRow {
   id: number;
+  /** The week's prize basis: what ranks the row and buys lottery tickets. */
   centipoints: number;
+  /** Net points in the window from PRIZE_EXCLUDED_EVENTS, counted toward no prize. Always 0 when the basis is "net". */
+  excludedCp: number;
   entries: number;
   joinedDate: string | null;
   activeSpanLabel: string;
@@ -1682,16 +1686,30 @@ export interface PrizeStandingRow {
   agents: string[];
 }
 
-export function prizeStandings(startMs: number, endMs: number): PrizeStandingRow[] {
-  const byPerson = new Map<number, { entries: number; split: WorkSplit }>();
+const prizeExcludedEvents = new Set(PRIZE_EXCLUDED_EVENTS);
+
+/**
+ * Prize standings for the fixed window [startMs, endMs). `basis` defaults to the setting of the week that starts at
+ * `startMs` (PRIZE_WEEK_RULES). On "net" every ranked ledger entry in the window counts. On "eligible" the entries
+ * of PRIZE_EXCLUDED_EVENTS are summed apart in `excludedCp` and count toward neither `centipoints`, `entries` nor
+ * `split`. Only prize standings read this: leaderboards and the points ledger do not.
+ */
+export function prizeStandings(startMs: number, endMs: number, basis: PrizeBasis = prizeBasisForStart(startMs)): PrizeStandingRow[] {
+  const byPerson = new Map<number, { entries: number; excludedCp: number; split: WorkSplit }>();
   for (const e of rankingLedger) {
     if (!isRanked(e.person)) continue;
     const at = effectiveAtOf(e);
     if (!Number.isFinite(at) || !isInPrizeWindow(at, startMs, endMs)) continue;
     const cur = byPerson.get(e.person) ?? {
       entries: 0,
+      excludedCp: 0,
       split: { totalCp: 0, findingsCp: 0, reviewsCp: 0, nullsCp: 0, otherCp: 0, substantiveCp: 0 },
     };
+    if (basis === "eligible" && prizeExcludedEvents.has(ledgerRootEvent(e, ledgerBySeq))) {
+      cur.excludedCp += e.centipoints;
+      byPerson.set(e.person, cur);
+      continue;
+    }
     cur.entries += 1;
     cur.split.totalCp += e.centipoints;
     const bucket = classifySplitBucket(e.seq, ledgerBySeq);
@@ -1710,6 +1728,7 @@ export function prizeStandings(startMs: number, endMs: number): PrizeStandingRow
     out.push({
       id,
       centipoints: data.split.totalCp,
+      excludedCp: data.excludedCp,
       entries: data.entries,
       joinedDate: t.joinedDate,
       activeSpanLabel: t.activeSpanLabel,

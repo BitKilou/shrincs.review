@@ -131,6 +131,20 @@ export function ledgerAwardKey(
 }
 
 /**
+ * The event a ledger row pays or takes back. A reversal or `reconcile-adjust` row carries the event of the entry it
+ * reverses, found the way `ledgerAwardKey` finds it: through the `reverses` chain, else `note: "reversal-of:<event>"`.
+ */
+export function ledgerRootEvent(
+  entry: SnapshotLedgerEntry,
+  bySeq: ReadonlyMap<number, SnapshotLedgerEntry>,
+): string {
+  const root = resolveRootEntry(entry.seq, bySeq) ?? entry;
+  return isReversalEvent(root.event) && root.note?.startsWith("reversal-of:")
+    ? root.note.slice("reversal-of:".length)
+    : root.event;
+}
+
+/**
  * Attribute each ledger row (`seq`) to the earliest posting timestamp (ms) among non-reversal entries sharing its
  * `(person, root.event, subject)` award key (issue #50833). Reversals, `reconcile-adjust` take-backs, and fresh
  * re-posts after a take-back therefore land in the window where the original work was first settled rather than the

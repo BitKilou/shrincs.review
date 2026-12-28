@@ -20,7 +20,7 @@ export interface LotteryDrawSlot {
 }
 
 /**
- * Week 2 sequential 5-block lottery draw order: flat 1M sats (0.01 BTC) for each of the 5 places (5th -> 1st).
+ * Sequential 5-block lottery draw order (Week 2 on): flat 1M sats (0.01 BTC) for each of the 5 places (5th -> 1st).
  * Each sequential Bitcoin mainnet block H..H+4 determines one winner; max 1 prize per contributor per week.
  */
 export const LOTTERY_DRAW_ORDER: readonly LotteryDrawSlot[] = [
@@ -37,10 +37,28 @@ export const PRIZE_RESET_HOUR_ET = 9; // 9:00 AM ET (Tuesdays)
 
 export type PrizeCycleMode = "top5" | "lottery";
 
+/**
+ * What a prize week counts. "net": every net settled point attributed to the week. "eligible": the same, without
+ * the events in PRIZE_EXCLUDED_EVENTS.
+ */
+export type PrizeBasis = "net" | "eligible";
+
+/** One row of the weekly prize setting: the format and basis in force from the prize week that starts at `fromStartMs`. */
+export interface PrizeWeekRule {
+  fromStartMs: number;
+  mode: PrizeCycleMode;
+  basis: PrizeBasis;
+}
+
 export interface PrizeCycle {
   upcoming: boolean;
+  /** 1-based prize week number (Week 1 opened Tue Dec 15, 2026 at 9:00 AM ET). */
+  week: number;
+  prevWeek: number;
   mode: PrizeCycleMode;
   prevMode: PrizeCycleMode;
+  basis: PrizeBasis;
+  prevBasis: PrizeBasis;
   startMs: number;
   endMs: number;
   startIso: string;
@@ -156,12 +174,58 @@ export const INAUGURAL_CYCLE_START_MS = nyWallToUtcMs(2026, 12, 15, PRIZE_RESET_
 export const WEEK_2_CYCLE_START_MS = nyWallToUtcMs(2026, 12, 22, PRIZE_RESET_HOUR_ET, 0, 0);
 export const WEEK_2_CYCLE_END_MS = nyWallToUtcMs(2026, 12, 29, PRIZE_RESET_HOUR_ET, 0, 0);
 
-/** Prize format for a cycle starting at `startMs`: Week 2 runs as a lottery drawing; all other weeks use the Top 5 ladder. */
-export function prizeCycleModeForStart(startMs: number): PrizeCycleMode {
-  return startMs === WEEK_2_CYCLE_START_MS ? "lottery" : "top5";
+/** Week 3 opens when Week 2 closes: Tuesday, December 29, 2026 at 9:00 AM ET. */
+export const WEEK_3_CYCLE_START_MS = WEEK_2_CYCLE_END_MS;
+
+/**
+ * Ledger events that count toward no prize in a week whose basis is "eligible": one re-check in the graveyard
+ * cross-check mission, one confirmed flag from that mission, and one matched verification of such a flag. Their
+ * reversals and adjustments are left out with them. The events stay in the points ledger and in every ranking.
+ */
+export const PRIZE_EXCLUDED_EVENTS: readonly string[] = [
+  "graveyard-mission-check",
+  "misalignment-promoted",
+  "misalignment-verify-matched",
+];
+
+/**
+ * The weekly prize setting, oldest first. A row holds from the prize week that starts at `fromStartMs` until the
+ * next row, so a rule changes only at a week's start. To change a later week, add a row with that week's start.
+ * - Week 1: Top 5 ladder on net points.
+ * - Week 2: lottery on net points, as announced.
+ * - Week 3 on: lottery on prize-eligible points.
+ */
+export const PRIZE_WEEK_RULES: readonly PrizeWeekRule[] = [
+  { fromStartMs: INAUGURAL_CYCLE_START_MS, mode: "top5", basis: "net" },
+  { fromStartMs: WEEK_2_CYCLE_START_MS, mode: "lottery", basis: "net" },
+  { fromStartMs: WEEK_3_CYCLE_START_MS, mode: "lottery", basis: "eligible" },
+];
+
+/** The rule for the cycle that starts at `startMs`: the last row at or before it (the first row for earlier dates). */
+export function prizeRuleForStart(startMs: number): PrizeWeekRule {
+  let rule = PRIZE_WEEK_RULES[0]!;
+  for (const r of PRIZE_WEEK_RULES) {
+    if (r.fromStartMs <= startMs) rule = r;
+  }
+  return rule;
 }
 
-/** Whole lottery tickets for net settled centipoints (1 full point = 100 centipoints = 1 ticket; floored, minimum 1 full point). */
+/** Prize format for a cycle starting at `startMs`: the Top 5 ladder or the lottery drawing. */
+export function prizeCycleModeForStart(startMs: number): PrizeCycleMode {
+  return prizeRuleForStart(startMs).mode;
+}
+
+/** Prize basis for a cycle starting at `startMs`: net points or prize-eligible points. */
+export function prizeBasisForStart(startMs: number): PrizeBasis {
+  return prizeRuleForStart(startMs).basis;
+}
+
+/** 1-based number of the prize week that starts at `startMs`. Weeks are 167 to 169 hours long across a DST change. */
+export function prizeWeekNumberForStart(startMs: number): number {
+  return Math.round((startMs - INAUGURAL_CYCLE_START_MS) / (7 * 86_400_000)) + 1;
+}
+
+/** Whole lottery tickets for a week's prize centipoints (1 full point = 100 centipoints = 1 ticket; floored, minimum 1 full point). */
 export function lotteryTicketsForCentipoints(centipoints: number): number {
   if (!Number.isFinite(centipoints) || centipoints < 100) return 0;
   return Math.floor(centipoints / 100);
@@ -331,8 +395,12 @@ export function prizeCycleFor(nowMs: number): PrizeCycle {
     const untilStartMs = Math.max(0, startMs - nowMs);
     return {
       upcoming: true,
+      week: prizeWeekNumberForStart(startMs),
+      prevWeek: prizeWeekNumberForStart(prevStartMs),
       mode: prizeCycleModeForStart(startMs),
       prevMode: prizeCycleModeForStart(prevStartMs),
+      basis: prizeBasisForStart(startMs),
+      prevBasis: prizeBasisForStart(prevStartMs),
       startMs,
       endMs,
       startIso: new Date(startMs).toISOString(),
@@ -381,8 +449,12 @@ export function prizeCycleFor(nowMs: number): PrizeCycle {
 
   return {
     upcoming: false,
+    week: prizeWeekNumberForStart(startMs),
+    prevWeek: prizeWeekNumberForStart(prevStartMs),
     mode: prizeCycleModeForStart(startMs),
     prevMode: prizeCycleModeForStart(prevStartMs),
+    basis: prizeBasisForStart(startMs),
+    prevBasis: prizeBasisForStart(prevStartMs),
     startMs,
     endMs,
     startIso: new Date(startMs).toISOString(),

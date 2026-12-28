@@ -633,6 +633,98 @@ test.describe("leaderboard", () => {
     await expect(page.locator("[data-lb-rules]")).toContainText("Week 2 5-block sequential lottery drawing (1 full point = 1 ticket, flat 1M sats per place, max 1 prize per person)");
     await expect(page.locator("[data-lb-prizes]")).toContainText("Week 2 lottery: 5M sats drawn across 5 sequential Bitcoin blocks (flat 1M sats each");
   });
+
+  test("/prizes/ and /leaderboards/ render the Week 3 lottery on prize-eligible points, mission credits in their own column, beside the final Week 2 lottery on net points", async ({ page }) => {
+    test.skip(test.info().project.name !== "chromium", "one isolated fixture build for the Week 3 prize basis");
+    test.setTimeout(240_000);
+    const snapshot = JSON.parse(readFileSync(resolve("tests/fixtures/api-snapshot.json"), "utf8"));
+    snapshot.generated_at = "2026-12-31T15:00:00Z";
+    const baseSeq = (snapshot.ledger as Array<{ seq: number }>).reduce((m, e) => Math.max(m, e.seq), 0);
+    const mkEntry = (offset: number, person: number, centipoints: number, event: string, subject: string, at: string) => ({
+      seq: baseSeq + offset,
+      person,
+      centipoints,
+      event,
+      subject,
+      policy_version: "points-13",
+      at,
+      agent: null,
+      reverses: null,
+    });
+    snapshot.ledger.push(
+      // Week 2 (Dec 22 14:00Z -> Dec 29 14:00Z), every net point as announced: Bob 20.00 mission + 5.00 finding -> 25 tickets, Carol 15.00 -> 15 tickets
+      mkEntry(1, 9000002, 2000, "graveyard-mission-check", "GRV-900010", "2026-12-23T12:00:00Z"),
+      mkEntry(2, 9000002, 500, "finding-accepted", "FND-900002", "2026-12-24T12:00:00Z"),
+      mkEntry(3, 9000003, 1500, "review-matched", "FND-900002", "2026-12-24T13:00:00Z"),
+      // Week 3 (Dec 29 14:00Z -> Jan 5 14:00Z), prize-eligible points: Bob 3.50 finding -> 3 tickets (60.00 mission pay not counted),
+      // Carol 12.25 review -> 12 tickets (2.50 verification stamps not counted), Grace 4.00 stamps only -> no entry
+      mkEntry(4, 9000002, 3000, "graveyard-mission-check", "GRV-900011", "2026-12-30T10:00:00Z"),
+      mkEntry(5, 9000002, 3000, "misalignment-promoted", "MIS-900001", "2026-12-30T11:00:00Z"),
+      mkEntry(6, 9000002, 350, "finding-accepted", "FND-900003", "2026-12-30T12:00:00Z"),
+      mkEntry(7, 9000003, 1225, "review-matched", "FND-900003", "2026-12-30T13:00:00Z"),
+      mkEntry(8, 9000003, 250, "misalignment-verify-matched", "MIS-900001", "2026-12-30T14:00:00Z"),
+      mkEntry(9, 9000007, 400, "misalignment-verify-matched", "MIS-900001", "2026-12-30T15:00:00Z"),
+    );
+
+    const input = test.info().outputPath("week3-prize-basis.json");
+    const out = test.info().outputPath("dist-week3-prize-basis");
+    writeFileSync(input, JSON.stringify(snapshot));
+    buildIsolatedFixtureSite(test.info().outputPath("site-week3-prize-basis"), out, { API_SNAPSHOT: input });
+
+    await page.setContent(readFileSync(join(out, "prizes/index.html"), "utf8"));
+    const cycle = page.locator("[data-prize-cycle]");
+    await expect(cycle).toHaveAttribute("data-prize-mode", "lottery");
+    await expect(cycle).toHaveAttribute("data-prize-basis", "eligible");
+    await expect(cycle).toContainText("Week 3 lottery drawing (1 prize-eligible point = 1 ticket)");
+    const bucket = page.locator("[data-prize-bucket='leaderboard']");
+    await expect(bucket).toHaveAttribute("data-prize-format", "lottery");
+    await expect(bucket).toContainText("1 full prize-eligible point = 1 ticket");
+    await expect(bucket.locator("[data-lottery-draw]")).toHaveCount(5);
+
+    // Current Week 3 table: tickets come from prize points only; mission and verification credits have their own column
+    const current = page.locator("[data-prize-standings]");
+    await expect(current).toContainText("Week 3 lottery tickets & standings");
+    await expect(current).toContainText("15 tickets across 2 eligible entrants");
+    expect(await headers(page, "[data-leaderboard='prizes/current']")).toEqual([
+      "Rank", "Tickets", "Ticket share", "Person", "Prize points", "Mission credits (not counted)", "Joined · span", "Velocity", "Confirmed findings", "Findings / Reviews / Nulls / Other",
+    ]);
+    expect(await current.locator("tbody tr").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-lb-row")))).toEqual(["9000003", "9000002"]);
+    const carol = current.locator("tr[data-lb-row='9000003']");
+    await expect(carol.locator("[data-lottery-tickets]")).toHaveText("12");
+    await expect(carol.locator("[data-lottery-share]")).toHaveText("80.0%");
+    await expect(carol.locator("[data-lb-points]")).toHaveText("+12.25");
+    await expect(carol.locator("[data-prize-excluded]")).toHaveText("+2.50");
+    const bob = current.locator("tr[data-lb-row='9000002']");
+    await expect(bob.locator("[data-lottery-tickets]")).toHaveText("3");
+    await expect(bob.locator("[data-lottery-share]")).toHaveText("20.0%");
+    await expect(bob.locator("[data-lb-points]")).toHaveText("+3.50");
+    await expect(bob.locator("[data-prize-excluded]")).toHaveText("+60.00");
+    await expect(bob.locator(".lb-split-nums")).toHaveText("F 3.50 · R 0 · N 0");
+    const basisRule = page.locator("[data-prize-rules] [data-prize-basis-rule]");
+    for (const event of ["graveyard-mission-check", "misalignment-promoted", "misalignment-verify-matched"]) await expect(basisRule).toContainText(event);
+    await expect(basisRule).toContainText("These credits stay in the points ledger and on every leaderboard");
+
+    // Prior completed cycle (Week 2) is final as announced: every net point is a ticket, mission pay included, and no extra column
+    const prev = page.locator("[data-prize-previous]");
+    await expect(prev).toHaveAttribute("data-prize-prev-format", "lottery");
+    await expect(prev).toHaveAttribute("data-prize-prev-basis", "net");
+    await expect(prev).toContainText("Prior completed cycle (Week 2 lottery)");
+    await expect(prev).toContainText("40 total tickets");
+    expect(await headers(page, "[data-leaderboard='prizes/previous']")).toEqual(["Rank", "Tickets", "Ticket share", "Person", "Window points", "Entries", "Findings / Reviews / Nulls / Other"]);
+    await expect(prev.locator("tr[data-prev-row='9000002'] [data-lottery-tickets]")).toHaveText("25");
+    await expect(prev.locator("tr[data-prev-row='9000002'] [data-lottery-share]")).toHaveText("62.5%");
+    await expect(prev.locator("tr[data-prev-row='9000003'] [data-lottery-tickets]")).toHaveText("15");
+    await expect(prev.locator("[data-prize-excluded]")).toHaveCount(0);
+    expect(await page.locator("main").innerText()).not.toContain("$");
+    expect(await page.locator("main").innerText()).not.toMatch(/[\p{Extended_Pictographic}★☆]/u);
+
+    // /leaderboards/ names the Week 3 rule in its banner, and its ranking still counts every point: Bob leads the rolling 7 days with 63.50
+    await page.setContent(readFileSync(join(out, "leaderboards/index.html"), "utf8"));
+    await expect(page.locator("[data-lb-rules]")).toContainText("Week 3 5-block sequential lottery drawing (1 full prize-eligible point = 1 ticket, flat 1M sats per place, max 1 prize per person)");
+    await expect(page.locator("[data-lb-prizes]")).toContainText("Week 3 lottery: 5M sats drawn across 5 sequential Bitcoin blocks (flat 1M sats each, 1 full prize-eligible point = 1 ticket");
+    await expect(page.locator("section[data-window='7d'] tr[data-lb-row='9000002'] [data-lb-points]")).toHaveText("63.50");
+    await expect(page.locator("section[data-window='7d'] tr[data-lb-row='9000007'] [data-lb-points]")).toHaveText("4.00");
+  });
 });
 
 test.describe("people", () => {

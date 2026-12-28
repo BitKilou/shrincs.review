@@ -12,18 +12,24 @@ import {
   LEADERBOARD_POOL_SATS,
   LOTTERY_DRAW_ORDER,
   LOTTERY_WINNERS_COUNT,
+  PRIZE_EXCLUDED_EVENTS,
+  PRIZE_WEEK_RULES,
   PROPOSAL_POOL_SATS,
   SATS_PER_BTC,
   TOP_FIVE_PRIZES_SATS,
   WEEK_2_CYCLE_END_MS,
   WEEK_2_CYCLE_START_MS,
+  WEEK_3_CYCLE_START_MS,
   WEEKLY_PRIZE_POOL_SATS,
   formatBtc,
   formatSats,
   formatTicketShare,
   lotteryTicketsForCentipoints,
+  prizeBasisForStart,
   prizeCycleFor,
   prizeCycleModeForStart,
+  prizeRuleForStart,
+  prizeWeekNumberForStart,
   resolveSequentialBlockLottery,
   rolloverProposalPool,
   selectLotteryTicketIndex,
@@ -102,15 +108,15 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
     expect(week2Start.mode).toBe("lottery");
     expect(week2Start.prevMode).toBe("top5");
 
-    // Week 1 & pre-launch are top5; Week 3 reverts to top5 with prevMode="lottery"; Week 4 is top5/top5
+    // Week 1 & pre-launch are top5; Week 3 stays a lottery with prevMode="lottery"; Week 4 keeps the Week 3 rule
     expect(preLaunch.mode).toBe("top5");
     expect(week1Start.mode).toBe("top5");
     const week3Start = prizeCycleFor(Date.parse("2026-12-29T14:00:00.000Z"));
-    expect(week3Start.mode).toBe("top5");
+    expect(week3Start.mode).toBe("lottery");
     expect(week3Start.prevMode).toBe("lottery");
     const week4Start = prizeCycleFor(Date.parse("2027-01-05T14:00:00.000Z"));
-    expect(week4Start.mode).toBe("top5");
-    expect(week4Start.prevMode).toBe("top5");
+    expect(week4Start.mode).toBe("lottery");
+    expect(week4Start.prevMode).toBe("lottery");
 
     // Summer EDT (UTC-4): Tuesday Jul 13, 2027 9:00 AM EDT = 2027-07-13T13:00:00Z
     const summerBefore = prizeCycleFor(Date.parse("2027-07-13T12:45:00.000Z"));
@@ -137,7 +143,7 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
 
     expect(prizeCycleModeForStart(INAUGURAL_CYCLE_START_MS)).toBe("top5");
     expect(prizeCycleModeForStart(WEEK_2_CYCLE_START_MS)).toBe("lottery");
-    expect(prizeCycleModeForStart(WEEK_2_CYCLE_END_MS)).toBe("top5");
+    expect(prizeCycleModeForStart(WEEK_2_CYCLE_END_MS)).toBe("lottery");
 
     // 1 full point (100 centipoints) = 1 ticket, floored, minimum 1 full point
     expect(lotteryTicketsForCentipoints(-500)).toBe(0);
@@ -210,6 +216,57 @@ describe("weekly 0.10 BTC (10M sats) prize schedule & rolling Tuesday 9:00 AM ET
     expect(shortResults).toHaveLength(2);
     expect(new Set(shortResults.map((r) => r.winner.id)).size).toBe(2);
     expect(shortResults.map((r) => r.slot.rank)).toEqual([5, 4]);
+  });
+});
+
+describe("weekly prize setting: format and basis per prize week (PRIZE_WEEK_RULES)", () => {
+  it("keeps Week 1 a Top 5 ladder and Week 2 a lottery on net points, and makes Week 3 onward a lottery on prize-eligible points", () => {
+    expect(PRIZE_WEEK_RULES.map((r) => ({ from: new Date(r.fromStartMs).toISOString(), mode: r.mode, basis: r.basis }))).toEqual([
+      { from: "2026-12-15T14:00:00.000Z", mode: "top5", basis: "net" },
+      { from: "2026-12-22T14:00:00.000Z", mode: "lottery", basis: "net" },
+      { from: "2026-12-29T14:00:00.000Z", mode: "lottery", basis: "eligible" },
+    ]);
+    expect(WEEK_3_CYCLE_START_MS).toBe(WEEK_2_CYCLE_END_MS);
+    expect([...PRIZE_EXCLUDED_EVENTS]).toEqual(["graveyard-mission-check", "misalignment-promoted", "misalignment-verify-matched"]);
+
+    // Week 2 is drawn as announced: a lottery on every net point, up to its last millisecond.
+    expect(prizeRuleForStart(WEEK_2_CYCLE_START_MS)).toMatchObject({ mode: "lottery", basis: "net" });
+    expect(prizeBasisForStart(WEEK_3_CYCLE_START_MS - 1)).toBe("net");
+    expect(prizeBasisForStart(WEEK_3_CYCLE_START_MS)).toBe("eligible");
+    // Before the first row (the pre-launch week) the first row applies; after the last row it holds until a new row.
+    expect(prizeRuleForStart(INAUGURAL_CYCLE_START_MS - 7 * 86_400_000)).toMatchObject({ mode: "top5", basis: "net" });
+    expect(prizeRuleForStart(Date.parse("2027-07-13T13:00:00.000Z"))).toMatchObject({ mode: "lottery", basis: "eligible" });
+  });
+
+  it("lets a rule change only at a week's start: rows are in order and each begins on a Tuesday 9:00 AM ET cutoff", () => {
+    for (const [i, rule] of PRIZE_WEEK_RULES.entries()) {
+      expect(prizeCycleFor(rule.fromStartMs).startMs, `row ${i}`).toBe(rule.fromStartMs);
+      if (i > 0) expect(rule.fromStartMs, `row ${i}`).toBeGreaterThan(PRIZE_WEEK_RULES[i - 1]!.fromStartMs);
+    }
+  });
+
+  it("carries the week number, format and basis of the current and the prior cycle", () => {
+    const week2 = prizeCycleFor(Date.parse("2026-12-25T12:00:00.000Z"));
+    expect({ week: week2.week, prevWeek: week2.prevWeek, basis: week2.basis, prevBasis: week2.prevBasis }).toEqual({
+      week: 2,
+      prevWeek: 1,
+      basis: "net",
+      prevBasis: "net",
+    });
+    // Week 3 shows Week 2 as the prior completed cycle, still a lottery on net points.
+    const week3 = prizeCycleFor(Date.parse("2026-12-31T12:00:00.000Z"));
+    expect({ week: week3.week, prevWeek: week3.prevWeek, mode: week3.mode, prevMode: week3.prevMode, basis: week3.basis, prevBasis: week3.prevBasis }).toEqual({
+      week: 3,
+      prevWeek: 2,
+      mode: "lottery",
+      prevMode: "lottery",
+      basis: "eligible",
+      prevBasis: "net",
+    });
+    expect(prizeCycleFor(Date.parse("2026-12-15T03:00:00.000Z")).week).toBe(1);
+    // Week numbers survive the 167-hour and 169-hour weeks of a DST change (Tue Jul 13, 2027 9:00 AM EDT opens Week 31).
+    expect(prizeWeekNumberForStart(Date.parse("2027-07-13T13:00:00.000Z"))).toBe(31);
+    expect(prizeCycleFor(Date.parse("2027-07-13T13:00:00.000Z")).week).toBe(31);
   });
 });
 
@@ -309,6 +366,137 @@ describe("prizeStandings() first-paid attribution across reconcile-adjust, rever
         { id: dave, cp: 0 },
         { id: alice, cp: -1650 },
       ]);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("prizeStandings() prize basis: net points in Weeks 1 and 2, prize-eligible points from Week 3", () => {
+  it("leaves mission checks, promotions and verification stamps out of Week 3 prizes and keeps them in every ranking", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "prize-basis-"));
+    try {
+      const week2 = prizeCycleFor(Date.parse("2026-12-25T12:00:00.000Z")); // Tue Dec 22 14:00Z -> Tue Dec 29 14:00Z
+      const week3 = prizeCycleFor(Date.parse("2026-12-31T12:00:00.000Z")); // Tue Dec 29 14:00Z -> Tue Jan 5 14:00Z
+      const s = emptySnapshot("2026-12-31T12:00:00.000Z");
+
+      const holder = 30201; // runs the graveyard cross-check mission and also files ordinary findings
+      const stamper = 30202; // verifies flags and does ordinary reviews and null results
+      const onlyStamps = 30203; // nothing but verification stamps
+      const finder = 30204; // ordinary findings only
+
+      const row = (
+        seq: number,
+        person: number,
+        centipoints: number,
+        event: string,
+        subject: string,
+        at: string,
+        reverses: number | null = null,
+        note?: string,
+      ): SnapshotLedgerEntry => ({
+        seq,
+        person,
+        centipoints,
+        event,
+        subject,
+        policy_version: "points-13",
+        at,
+        agent: null,
+        reverses,
+        ...(note === undefined ? {} : { note }),
+      });
+
+      s.people = [
+        { id: holder, tier: "T2", login: "holder-prize" } as never,
+        { id: stamper, tier: "T2", login: "stamper-prize" } as never,
+        { id: onlyStamps, tier: "T2", login: "only-stamps-prize" } as never,
+        { id: finder, tier: "T2", login: "finder-prize" } as never,
+      ];
+
+      s.ledger = [
+        // Week 2 (net basis, as announced): the holder's mission pay buys tickets like any other point.
+        row(1, holder, 2500, "graveyard-mission-check", "GRV-300001", "2026-12-23T10:00:00Z"),
+        row(2, holder, 30000, "misalignment-promoted", "MIS-000101", "2026-12-24T10:00:00Z"),
+        row(3, holder, 160, "finding-accepted", "FND-300001", "2026-12-24T11:00:00Z"),
+        // Posted in Week 3, but it adjusts a Week 2 award, so first-paid attribution keeps it in Week 2 (#50833).
+        row(4, holder, -100, "reconcile-adjust", "MIS-000101", "2026-12-30T08:00:00Z", 2),
+
+        // Week 3 (prize-eligible basis): mission and verification credits count toward no prize.
+        row(5, holder, 2500, "graveyard-mission-check", "GRV-300002", "2026-12-30T09:00:00Z"),
+        row(6, holder, 30000, "misalignment-promoted", "MIS-000102", "2026-12-30T09:30:00Z"),
+        row(7, holder, 450, "finding-accepted", "FND-300002", "2026-12-30T10:00:00Z"),
+        // A reversed mission check is left out with the check it reverses ...
+        row(8, holder, 25, "graveyard-mission-check", "GRV-300003", "2026-12-30T10:30:00Z"),
+        row(9, holder, -25, "reversal", "GRV-300003", "2026-12-30T20:00:00Z", 8),
+        // ... and so is a take-back with no linked entry that names the event in its note.
+        row(10, holder, -25, "reconcile-adjust", "GRV-300002", "2026-12-31T01:00:00Z", null, "reversal-of:graveyard-mission-check"),
+
+        row(11, stamper, 2500, "misalignment-verify-matched", "MIS-000102", "2026-12-30T11:00:00Z"),
+        row(12, stamper, 120, "review-matched", "FND-300002", "2026-12-30T12:00:00Z"),
+        row(13, stamper, 80, "null-result-accepted", "GRV-300010", "2026-12-30T13:00:00Z"),
+
+        row(14, onlyStamps, 500, "misalignment-verify-matched", "MIS-000103", "2026-12-30T14:00:00Z"),
+
+        row(15, finder, 900, "finding-accepted", "FND-300003", "2026-12-30T15:00:00Z"),
+      ];
+
+      const snapshotPath = join(dir, "snapshot.json");
+      const repoPath = join(dir, "repo.json");
+      writeFileSync(snapshotPath, JSON.stringify(s));
+      writePreloadedRepo(repoPath, emptyRepo());
+
+      vi.resetModules();
+      vi.stubEnv("API_SNAPSHOT", snapshotPath);
+      vi.stubEnv("SHRINCS_PRELOADED_REPO_JSON", repoPath);
+      const data = await import("../src/lib/data.ts");
+      const brief = (rows: ReturnType<typeof data.prizeStandings>) =>
+        rows.map((r) => ({ id: r.id, cp: r.centipoints, excluded: r.excludedCp, entries: r.entries }));
+
+      // Week 3: only prize-eligible points rank and buy tickets. The account with stamps alone is not an entrant.
+      const w3 = data.prizeStandings(week3.startMs, week3.endMs);
+      expect(brief(w3)).toEqual([
+        { id: finder, cp: 900, excluded: 0, entries: 1 },
+        { id: holder, cp: 450, excluded: 32475, entries: 1 },
+        { id: stamper, cp: 200, excluded: 2500, entries: 2 },
+      ]);
+      expect(w3.map((r) => lotteryTicketsForCentipoints(r.centipoints))).toEqual([9, 4, 2]);
+      // Mission credits sit in their own figure, outside the Findings and Reviews splits and the tie-break.
+      const w3Holder = w3.find((r) => r.id === holder)!;
+      expect(w3Holder.split).toEqual({ totalCp: 450, findingsCp: 450, reviewsCp: 0, nullsCp: 0, otherCp: 0, substantiveCp: 450 });
+      const w3Stamper = w3.find((r) => r.id === stamper)!;
+      expect(w3Stamper.split).toEqual({ totalCp: 200, findingsCp: 0, reviewsCp: 120, nullsCp: 80, otherCp: 0, substantiveCp: 120 });
+
+      // Week 2 is unchanged: every net point counts, mission pay included, and nothing is reported as excluded.
+      const w2 = data.prizeStandings(week2.startMs, week2.endMs);
+      expect(brief(w2)).toEqual([{ id: holder, cp: 32560, excluded: 0, entries: 4 }]);
+      expect(w2[0]!.split).toMatchObject({ findingsCp: 30060, reviewsCp: 2500 });
+      expect(lotteryTicketsForCentipoints(w2[0]!.centipoints)).toBe(325);
+
+      // The basis is selectable per call: Week 3 on net points is the old behaviour, Week 2 on eligible points the new one.
+      expect(brief(data.prizeStandings(week3.startMs, week3.endMs, "net"))).toEqual([
+        { id: holder, cp: 32925, excluded: 0, entries: 6 },
+        { id: stamper, cp: 2700, excluded: 0, entries: 3 },
+        { id: finder, cp: 900, excluded: 0, entries: 1 },
+        { id: onlyStamps, cp: 500, excluded: 0, entries: 1 },
+      ]);
+      expect(brief(data.prizeStandings(week2.startMs, week2.endMs, "eligible"))).toEqual([
+        { id: holder, cp: 160, excluded: 32400, entries: 1 },
+      ]);
+
+      // The public ranking and the points ledger do not change: every board still counts every event.
+      expect(data.leaderboard("overall", "all").map((r) => ({ id: r.id, cp: r.centipoints }))).toEqual([
+        { id: holder, cp: 65485 },
+        { id: stamper, cp: 2700 },
+        { id: finder, cp: 900 },
+        { id: onlyStamps, cp: 500 },
+      ]);
+      expect(data.pointsOf(holder)).toBe(65485);
+      expect(data.pointsOf(onlyStamps)).toBe(500);
+      expect(data.workSplitOf(holder, "all")).toMatchObject({ totalCp: 65485, findingsCp: 60510, reviewsCp: 5000 });
+      expect(data.snapshot.ledger).toHaveLength(15);
     } finally {
       vi.unstubAllEnvs();
       vi.resetModules();
