@@ -22,12 +22,27 @@ export interface EnrichedMirrorFinding {
   reviewNeededReason?: string;
 }
 
+export interface ProposalExplanation {
+  /** Plain-English explanation of what this PR/Issue proposes and its end-to-end effect. */
+  plainEnglishSummary?: string;
+  /** Specific code or spec changes from the upstream proposal that cause or trigger this issue. */
+  triggeringCode?: string;
+  /** Detailed step-by-step reasoning and thought process behind diagnosing the issue and choosing this approach. */
+  thoughtProcess?: string;
+  /** Concrete tradeoffs, pros/cons, and alternatives considered (including keeping current behavior). */
+  tradeoffs?: string;
+}
+
 export interface ProposalPlan {
   slug: string;
   bucket: TriageBucket;
   title: string;
   question: string;
   summary: string;
+  plainEnglishOverview?: string;
+  triggeringChanges?: string;
+  thoughtProcess?: string;
+  tradeoffs?: string;
   findingIds: string[];
   severity: string;
   findingType: string;
@@ -76,6 +91,7 @@ export interface PatchSynthesisOutput {
   commitTitle: string;
   commitBody: string;
   checksNote?: string;
+  explanation?: ProposalExplanation;
 }
 
 export interface VerifiedProposal {
@@ -87,6 +103,7 @@ export interface VerifiedProposal {
   removedLines: number;
   commitMessage: string;
   changeNotes: ChangeNote[];
+  explanation?: ProposalExplanation;
   testCommand: string;
   testPassed: boolean;
   testSummary: string;

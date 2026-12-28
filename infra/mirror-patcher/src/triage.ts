@@ -163,6 +163,11 @@ STRICT RULES:
 - Every input findingId MUST appear in at least one proposal (or in dossier_only).
 - Keep titles crisp, imperative, and completely free of internal jargon (no "REQ-*", "centipoints", "shrincs-gate", "work packet", "graveyard").
 - Every "draft_pr" and "decision_issue" MUST open with a concrete plain-English "question" (e.g. "Should sign_shrincs validate all PSBT inputs before reserving a stateful counter?").
+- For EVERY "draft_pr" and "decision_issue", you MUST also provide thorough, maintainer-ready explanations in four dedicated fields:
+  1. "plainEnglishOverview": Clear plain-English explanation of what this PR or Issue is about and what practical change or decision it asks for, readable without clicking external links.
+  2. "triggeringChanges": Explain specifically which code or spec changes in the upstream proposal cause or introduce this issue (naming the files, functions/symbols, or spec clauses and what the proposal currently does).
+  3. "thoughtProcess": Walk thoroughly step-by-step through the analysis — how the behavior manifests, what edge cases or invariants are involved, and why we framed the fix or design question this way.
+  4. "tradeoffs": Spell out concrete tradeoffs, pros/cons, and alternatives to weigh (including keeping the current behavior, documenting it as intended, or alternate fixes — covering correctness, consensus/compatibility, performance, and complexity).
 - Slugs must be short lowercase kebab-case (e.g. "validate-psbt-before-reserve", "opt-rand-length-check").
 - Prefer 3 to 12 consolidated Draft PRs and 2 to 6 grouped Decision Issues per batch — quality over quantity!`;
 
@@ -172,9 +177,11 @@ function buildTriagePrompt(mirror: MirrorEntryConfig, findings: readonly Enriche
     sev: f.severity,
     type: f.findingType,
     title: f.title,
-    files: f.pinnedPaths.slice(0, 4).map((p) => (p.lines ? `${p.path}:${p.lines}` : p.path)),
-    summary: f.summary.slice(0, 320),
-    fix_hint: (f.whatWouldFixIt ?? "").slice(0, 260),
+    files: f.pinnedPaths.slice(0, 6).map((p) => (p.lines ? `${p.path}:${p.lines}` : p.path)),
+    summary: f.summary.slice(0, 420),
+    the_issue: (f.theIssue ?? "").slice(0, 600),
+    does_it_matter: (f.doesItMatter ?? "").slice(0, 360),
+    fix_hint: (f.whatWouldFixIt ?? "").slice(0, 360),
   }));
 
   return [
@@ -190,7 +197,11 @@ function buildTriagePrompt(mirror: MirrorEntryConfig, findings: readonly Enriche
       "bucket": "draft_pr" | "decision_issue" | "dossier_only",
       "title": "Concise maintainer-friendly title",
       "question": "One sharp question this proposal or decision answers?",
-      "summary": "2-3 plain-English sentences explaining what changes or what decision is needed.",
+      "summary": "2-3 plain-English sentences summarizing the change or decision.",
+      "plainEnglishOverview": "Clear, thorough plain-English explanation of what this PR/Issue proposes or asks for and why it matters.",
+      "triggeringChanges": "Explicit breakdown of what code/spec changes in the upstream proposal cause this (citing exact files, symbols/functions, or spec rules and what the current code/spec does).",
+      "thoughtProcess": "Detailed step-by-step reasoning explaining how the issue arises, what invariants or edge cases were checked, and why this fix or framing was chosen.",
+      "tradeoffs": "Concrete tradeoffs, pros/cons, and alternatives maintainers should weigh (including leaving current behavior as-is or alternative designs).",
       "findingIds": ["FND-000001", "FND-000002"],
       "findingType": "sec" | "discrepancy" | "ambiguity" | "impl-bug" | "vector-gap" | "docs",
       "targetFiles": ["path/to/file.rs"],
@@ -209,6 +220,10 @@ interface RawTriageOutput {
     title?: string;
     question?: string;
     summary?: string;
+    plainEnglishOverview?: string;
+    triggeringChanges?: string;
+    thoughtProcess?: string;
+    tradeoffs?: string;
     findingIds?: string[];
     findingType?: string;
     targetFiles?: string[];
@@ -271,6 +286,18 @@ export function normalizeTriageOutput(
       title: String(item.title ?? groupFindings[0]!.title).trim().slice(0, 160),
       question: String(item.question ?? `How should ${groupFindings[0]!.title} be addressed?`).trim(),
       summary: String(item.summary ?? groupFindings[0]!.summary).trim(),
+      ...(typeof item.plainEnglishOverview === "string" && item.plainEnglishOverview.trim()
+        ? { plainEnglishOverview: item.plainEnglishOverview.trim() }
+        : {}),
+      ...(typeof item.triggeringChanges === "string" && item.triggeringChanges.trim()
+        ? { triggeringChanges: item.triggeringChanges.trim() }
+        : {}),
+      ...(typeof item.thoughtProcess === "string" && item.thoughtProcess.trim()
+        ? { thoughtProcess: item.thoughtProcess.trim() }
+        : {}),
+      ...(typeof item.tradeoffs === "string" && item.tradeoffs.trim()
+        ? { tradeoffs: item.tradeoffs.trim() }
+        : {}),
       findingIds: validIds,
       severity: sev,
       findingType: fType,
@@ -337,7 +364,7 @@ export async function runMirrorTriage(opts: {
   batchSize?: number;
   now?: () => Date;
 }): Promise<TriageManifest> {
-  const batchSize = opts.batchSize ?? 25;
+  const batchSize = opts.batchSize ?? 20;
   const usedSlugs = new Set<string>(opts.existingSlugs ?? []);
   const allProposals: ProposalPlan[] = [];
   const allScreened: ScreenedFindingEntry[] = [];
@@ -358,7 +385,7 @@ export async function runMirrorTriage(opts: {
         const rawText = await opts.llmComplete({
           system: TRIAGE_SYSTEM_PROMPT,
           prompt: buildTriagePrompt(opts.mirror, batch),
-          maxTokens: 12000,
+          maxTokens: 16000,
         });
         parsed = extractJsonBlock(rawText);
         break;

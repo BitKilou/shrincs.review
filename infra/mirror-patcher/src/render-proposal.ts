@@ -7,6 +7,7 @@ import type {
   ChangeNote,
   CombinedCompatibilityResult,
   EnrichedMirrorFinding,
+  ProposalExplanation,
   ProposalPlan,
   TriageManifest,
   VerifiedProposal,
@@ -42,6 +43,7 @@ export function renderCuratedDraftPrBody(opts: {
   plan: ProposalPlan;
   findings: readonly EnrichedMirrorFinding[];
   changeNotes: readonly ChangeNote[];
+  explanation?: ProposalExplanation;
   testCommand: string;
   testSummary: string;
   checksNote?: string;
@@ -50,6 +52,7 @@ export function renderCuratedDraftPrBody(opts: {
 }): string {
   const origin = opts.siteOrigin.replace(/\/$/, "");
   const shortSha = opts.pinnedCommit.slice(0, 12);
+  const noComments = (s: string) => s.replace(/<!--/g, "&lt;!--").replace(/-->/g, "--&gt;");
   const hasReviewNeeded = opts.findings.some((f) => f.reviewNeeded);
   const evidenceLinks = opts.findings
     .map(
@@ -58,6 +61,11 @@ export function renderCuratedDraftPrBody(opts: {
     )
     .join(" · ");
 
+  const plainEnglish = (opts.explanation?.plainEnglishSummary || opts.plan.plainEnglishOverview || "").trim();
+  const triggeringCode = (opts.explanation?.triggeringCode || opts.plan.triggeringChanges || "").trim();
+  const thoughtProcess = (opts.explanation?.thoughtProcess || opts.plan.thoughtProcess || "").trim();
+  const tradeoffs = (opts.explanation?.tradeoffs || opts.plan.tradeoffs || "").trim();
+
   const lines: string[] = [
     ...(hasReviewNeeded
       ? [
@@ -65,7 +73,11 @@ export function renderCuratedDraftPrBody(opts: {
           "",
         ]
       : []),
-    `**${opts.plan.question}** ${opts.plan.summary}`,
+    `**${noComments(opts.plan.question)}** ${noComments(opts.plan.summary)}`,
+    ...(plainEnglish ? ["", "## What this PR proposes (plain English)", "", noComments(plainEnglish)] : []),
+    ...(triggeringCode ? ["", "## What in the proposal causes this", "", noComments(triggeringCode)] : []),
+    ...(thoughtProcess ? ["", "## Thought process & analysis", "", noComments(thoughtProcess)] : []),
+    ...(tradeoffs ? ["", "## Tradeoffs & alternatives", "", noComments(tradeoffs)] : []),
     "",
     "## Evidence and scope",
     "",
@@ -124,6 +136,81 @@ export function renderCuratedDraftPrBody(opts: {
   return sanitizeMirrorOutbound(lines.join("\n"));
 }
 
+const RICH_SECTION_HEADINGS = new Set([
+  "## What this PR proposes (plain English)",
+  "## Plain-English overview",
+  "## What in the proposal causes this",
+  "## Thought process & analysis",
+  "## Tradeoffs & alternatives",
+  "## Tradeoffs & options to weigh",
+]);
+
+/**
+ * Strip any previously-injected rich explanation sections from an existing mirror PR/issue body
+ * and insert fresh sections immediately before the anchor heading (`## Evidence and scope` for PRs,
+ * `## Why this is an issue instead of a PR` for Decision Issues), preserving all links, checks,
+ * and `<!-- shrincs-* -->` machine markers intact.
+ */
+export function injectRichSectionsIntoBody(opts: {
+  existingBody: string;
+  kind: "pr" | "decision";
+  explanation: ProposalExplanation;
+}): string {
+  const noComments = (s: string) => s.replace(/<!--/g, "&lt;!--").replace(/-->/g, "--&gt;").trim();
+  const normalized = opts.existingBody.replace(/\r\n?/g, "\n");
+
+  // Remove any previously injected rich sections so re-runs are completely idempotent.
+  const rawLines = normalized.split("\n");
+  const kept: string[] = [];
+  let skipping = false;
+  for (const line of rawLines) {
+    if (line.startsWith("## ") || line.startsWith("---")) {
+      if (RICH_SECTION_HEADINGS.has(line.trim())) {
+        skipping = true;
+        continue;
+      }
+      skipping = false;
+    }
+    if (!skipping) kept.push(line);
+  }
+  const cleaned = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+
+  const block: string[] = [];
+  const plain = noComments(opts.explanation.plainEnglishSummary ?? "");
+  const trig = noComments(opts.explanation.triggeringCode ?? "");
+  const thought = noComments(opts.explanation.thoughtProcess ?? "");
+  const trade = noComments(opts.explanation.tradeoffs ?? "");
+
+  if (plain) {
+    block.push(opts.kind === "pr" ? "## What this PR proposes (plain English)" : "## Plain-English overview", "", plain, "");
+  }
+  if (trig) {
+    block.push("## What in the proposal causes this", "", trig, "");
+  }
+  if (thought) {
+    block.push("## Thought process & analysis", "", thought, "");
+  }
+  if (trade) {
+    block.push(opts.kind === "pr" ? "## Tradeoffs & alternatives" : "## Tradeoffs & options to weigh", "", trade, "");
+  }
+  if (block.length === 0) return sanitizeMirrorOutbound(cleaned);
+
+  const inserted = block.join("\n").trim();
+  const anchors =
+    opts.kind === "pr"
+      ? ["\n## Evidence and scope", "\n## Changes and sources", "\n## Checks", "\n<!-- shrincs-"]
+      : ["\n## Why this is an issue instead of a PR", "\n## Grouped findings", "\n## How to respond", "\n<!-- shrincs-"];
+
+  for (const anchor of anchors) {
+    const idx = cleaned.indexOf(anchor);
+    if (idx >= 0) {
+      const merged = `${cleaned.slice(0, idx).trimEnd()}\n\n${inserted}\n\n${cleaned.slice(idx + 1).trimStart()}`;
+      return sanitizeMirrorOutbound(merged);
+    }
+  }
+  return sanitizeMirrorOutbound(`${cleaned}\n\n${inserted}`);
+}
+
 /** Render a grouped Design-Decision Issue (Bucket B, like `Rob1Ham/shrincs-bip` issues `#17-#21`). */
 export function renderGroupedDecisionIssue(opts: {
   siteOrigin: string;
@@ -149,6 +236,11 @@ export function renderGroupedDecisionIssue(opts: {
   })();
   const noComments = (s: string) => s.replace(/<!--/g, "&lt;!--").replace(/-->/g, "--&gt;");
 
+  const plainEnglish = (opts.plan.plainEnglishOverview || "").trim();
+  const triggeringChanges = (opts.plan.triggeringChanges || "").trim();
+  const thoughtProcess = (opts.plan.thoughtProcess || "").trim();
+  const tradeoffs = (opts.plan.tradeoffs || "").trim();
+
   const hasReviewNeeded = opts.findings.some((f) => f.reviewNeeded);
   const lines: string[] = [
     ...(hasReviewNeeded
@@ -162,6 +254,10 @@ export function renderGroupedDecisionIssue(opts: {
     noComments(opts.plan.summary),
     "",
     `> **Grouped design question from [shrincs.review](${origin}/findings/)** · Highest severity: **${opts.plan.severity}** · Pinned commit: \`${shortSha}\` (\`${opts.sourceRepo}\`)`,
+    ...(plainEnglish ? ["", "## Plain-English overview", "", noComments(plainEnglish)] : []),
+    ...(triggeringChanges ? ["", "## What in the proposal causes this", "", noComments(triggeringChanges)] : []),
+    ...(thoughtProcess ? ["", "## Thought process & analysis", "", noComments(thoughtProcess)] : []),
+    ...(tradeoffs ? ["", "## Tradeoffs & options to weigh", "", noComments(tradeoffs)] : []),
     "",
     "## Why this is an issue instead of a PR",
     "",

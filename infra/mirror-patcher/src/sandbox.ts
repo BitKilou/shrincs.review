@@ -29,6 +29,7 @@ import type {
   FileEdit,
   LlmCompleteFn,
   PatchSynthesisOutput,
+  ProposalExplanation,
   ProposalPlan,
   VerifiedProposal,
 } from "./types.ts";
@@ -767,6 +768,11 @@ STRICT RULES:
 - Never touch .github/workflows/, .git/, .gitmodules, .gitattributes, .githooks/, .husky/, or any CI config.
 - Add or update unit tests whenever you change executable code so the fix is directly proven.
 - Write plain, developer-friendly prose with zero internal jargon (no "REQ-*", "centipoints", "shrincs-gate", "work packet", "graveyard") and zero bare @mentions or clickable upstream GitHub URLs.
+- Populate the "explanation" object thoroughly and concretely so an upstream maintainer can review the PR without guessing:
+  - "plainEnglishSummary": Spell out in clear plain English what this PR changes and what end-to-end behavior changes.
+  - "triggeringCode": Explain specifically which code or spec changes in the upstream proposal cause this issue (exact file paths, functions/classes/constants, and what the current code/spec does).
+  - "thoughtProcess": Walk step-by-step through the reasoning — how the problem arises, what invariants or edge cases matter, and why this exact patch is the right way to fix it.
+  - "tradeoffs": Explicitly present tradeoffs, pros/cons, and alternatives considered (including leaving current behavior unchanged or alternate designs — covering compatibility, safety, performance, and maintenance cost).
 - Return ONLY valid JSON with exact search-and-replace snippets ("target" must appear verbatim and uniquely in the file) or "createContent" for new test files.`;
 
 export function buildPatchPrompt(opts: {
@@ -784,6 +790,7 @@ export function buildPatchPrompt(opts: {
     title: f.title,
     summary: f.summary,
     theIssue: (f.theIssue ?? "").slice(0, 1200),
+    doesItMatter: (f.doesItMatter ?? "").slice(0, 800),
     whatWouldFixIt: (f.whatWouldFixIt ?? "").slice(0, 800),
     pinnedPaths: f.pinnedPaths,
   }));
@@ -837,10 +844,16 @@ export function buildPatchPrompt(opts: {
   "changeNotes": [
     {
       "file": "relative/path/to/file",
-      "reason": "1 concise sentence explaining what changed and why",
+      "reason": "1-2 clear sentences explaining what changed in this file and why",
       "findingIds": ["FND-000001"]
     }
   ],
+  "explanation": {
+    "plainEnglishSummary": "Clear plain-English explanation of what this PR proposes and what behavior changes end-to-end.",
+    "triggeringCode": "Specific explanation of what code/spec changes in the upstream proposal cause this issue (exact files, symbols/functions, and what the current code does).",
+    "thoughtProcess": "Detailed step-by-step thought process explaining the root cause, edge cases/invariants checked, and why this exact fix was chosen.",
+    "tradeoffs": "Concrete tradeoffs, pros/cons, and alternatives considered (including doing nothing or alternative designs, plus any performance/compatibility/complexity impact)."
+  },
   "checksNote": "1-2 sentences describing what the test suite verifies for this change."
 }`,
   ].join("\n");
@@ -860,12 +873,34 @@ function parsePatchSynthesis(raw: unknown): PatchSynthesisOutput {
           findingIds: Array.isArray(n.findingIds) ? n.findingIds.map(String) : [],
         }))
     : [];
+  const rawExp = obj.explanation && typeof obj.explanation === "object" ? (obj.explanation as Record<string, unknown>) : null;
+  const explanation: ProposalExplanation | undefined = rawExp
+    ? {
+        ...(typeof rawExp.plainEnglishSummary === "string" && rawExp.plainEnglishSummary.trim()
+          ? { plainEnglishSummary: rawExp.plainEnglishSummary.trim() }
+          : {}),
+        ...(typeof rawExp.triggeringCode === "string" && rawExp.triggeringCode.trim()
+          ? { triggeringCode: rawExp.triggeringCode.trim() }
+          : {}),
+        ...(typeof rawExp.thoughtProcess === "string" && rawExp.thoughtProcess.trim()
+          ? { thoughtProcess: rawExp.thoughtProcess.trim() }
+          : {}),
+        ...(typeof rawExp.tradeoffs === "string" && rawExp.tradeoffs.trim()
+          ? { tradeoffs: rawExp.tradeoffs.trim() }
+          : {}),
+      }
+    : undefined;
+  const hasExplanation = Boolean(
+    explanation &&
+      (explanation.plainEnglishSummary || explanation.triggeringCode || explanation.thoughtProcess || explanation.tradeoffs),
+  );
   return {
     edits: obj.edits,
     changeNotes,
     commitTitle: String(obj.commitTitle ?? "Apply reviewed fix").trim().slice(0, 72),
     commitBody: String(obj.commitBody ?? "").trim(),
     checksNote: typeof obj.checksNote === "string" ? obj.checksNote.trim() : undefined,
+    ...(hasExplanation ? { explanation } : {}),
   };
 }
 
@@ -888,6 +923,7 @@ export async function synthesizeAndVerifyProposal(opts: {
     plan: ProposalPlan;
     findings: readonly EnrichedMirrorFinding[];
     changeNotes: readonly ChangeNote[];
+    explanation?: ProposalExplanation;
     testCommand: string;
     testSummary: string;
     checksNote?: string;
@@ -978,6 +1014,7 @@ export async function synthesizeAndVerifyProposal(opts: {
         plan: opts.plan,
         findings: opts.findings,
         changeNotes: synth.changeNotes,
+        ...(synth.explanation ? { explanation: synth.explanation } : {}),
         testCommand: effectiveTestCommand,
         testSummary,
         checksNote: synth.checksNote,
@@ -1026,6 +1063,7 @@ export async function synthesizeAndVerifyProposal(opts: {
           removedLines: check.removedLines,
           commitMessage: preparedCommitMessage.body,
           changeNotes: synth.changeNotes,
+          ...(synth.explanation ? { explanation: synth.explanation } : {}),
           testCommand: effectiveTestCommand,
           testPassed: true,
           testSummary,

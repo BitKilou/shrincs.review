@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createMirrorLinkTargetExists, lintMirrorText, validateMirrorLinks } from "../../../checker/src/mirror-docs.ts";
 import { preparePublishedBody } from "../src/publish-links.ts";
 import {
+  injectRichSectionsIntoBody,
   renderCuratedDraftPrBody,
   renderGroupedDecisionIssue,
   renderReviewDossierFiles,
@@ -685,5 +686,90 @@ describe("mirror-patcher curated proposal pipeline", () => {
     } finally {
       rmSync(repoDir, { recursive: true, force: true });
     }
+  });
+
+  it("renders rich plain-English, triggering-code, thought-process, and tradeoff sections for PRs & Decision Issues and injects idempotently", () => {
+    const prBody = renderCuratedDraftPrBody({
+      siteOrigin: "https://shrincs.review",
+      mirrorRepo: "shrincsnet/review-shrincs-bip",
+      sourceRepo: "SHRINCS/shrincs-bip",
+      pinnedCommit: "aba7b302fbd97059a52f06c3feb2acde9d3f56e0",
+      plan: {
+        slug: "key-length-guard",
+        bucket: "draft_pr",
+        title: "Validate 32-byte key length in check_key",
+        question: "Should check_key reject malformed key lengths?",
+        summary: "Adds an explicit 32-byte check and unit test.",
+        findingIds: ["FND-001001"],
+        severity: "medium",
+        findingType: "impl-bug",
+        targetFiles: ["app.py"],
+        rationale: "Unambiguous bug fix.",
+      },
+      findings: [SAMPLE_FINDINGS[0]!],
+      changeNotes: [{ file: "app.py", reason: "Check key length before use.", findingIds: ["FND-001001"] }],
+      explanation: {
+        plainEnglishSummary: "This PR makes key validation fail fast with a ValueError whenever a caller passes a key that is not 32 bytes long.",
+        triggeringCode: "In `app.py`, `check_key()` was added by the proposal and currently returns `True` unconditionally without checking `len(k)`.",
+        thoughtProcess: "Short keys silently pass validation and break downstream fixed-width assumptions. Adding a length check at the boundary catches misuse immediately.",
+        tradeoffs: "Pros: eliminates silent acceptance of truncated keys. Cons: callers relying on lenient test fixtures must pass 32-byte keys.",
+      },
+      testCommand: "python3 -m unittest",
+      testSummary: "`python3 -m unittest` passed (exit 0).",
+    });
+
+    expect(prBody).toContain("## What this PR proposes (plain English)");
+    expect(prBody).toContain("## What in the proposal causes this");
+    expect(prBody).toContain("## Thought process & analysis");
+    expect(prBody).toContain("## Tradeoffs & alternatives");
+    expect(prBody).toContain("<!-- shrincs-finding-ids: FND-001001 -->");
+    expect(lintMirrorText(prBody)).toEqual([]);
+
+    // Re-injecting into an existing PR body replaces sections idempotently and preserves anchors + markers.
+    const reInjected = injectRichSectionsIntoBody({
+      existingBody: prBody,
+      kind: "pr",
+      explanation: {
+        plainEnglishSummary: "Updated plain-English explanation.",
+        triggeringCode: "Updated triggering code note.",
+        thoughtProcess: "Updated reasoning.",
+        tradeoffs: "Updated tradeoffs.",
+      },
+    });
+    expect(reInjected.match(/## Tradeoffs & alternatives/g)).toHaveLength(1);
+    expect(reInjected).toContain("Updated plain-English explanation.");
+    expect(reInjected).not.toContain("This PR makes key validation fail fast");
+    expect(reInjected).toContain("## Evidence and scope");
+    expect(reInjected).toContain("<!-- shrincs-proposal-slug: proposal/key-length-guard -->");
+    expect(lintMirrorText(reInjected)).toEqual([]);
+
+    const decision = renderGroupedDecisionIssue({
+      siteOrigin: "https://shrincs.review",
+      sourceRepo: "SHRINCS/shrincs-bip",
+      pinnedCommit: "aba7b302fbd97059a52f06c3feb2acde9d3f56e0",
+      plan: {
+        slug: "empty-store-policy",
+        bucket: "decision_issue",
+        title: "Decide empty key store behavior",
+        question: "Should an empty store return None or raise KeyError?",
+        summary: "Requires maintainer choice on lookup error handling.",
+        plainEnglishOverview: "Asks maintainers whether looking up a key in an empty store should return None or raise an exception.",
+        triggeringChanges: "The proposal's `app.py` store helper leaves the empty-store path unspecified.",
+        thoughtProcess: "Callers handle None and KeyError differently, so picking one without maintainer input risks breaking expectations.",
+        tradeoffs: "Returning None is ergonomic for optional lookups; raising KeyError prevents silent misses.",
+        findingIds: ["FND-001002"],
+        severity: "low",
+        findingType: "ambiguity",
+        targetFiles: ["app.py"],
+        rationale: "Design choice.",
+      },
+      findings: [SAMPLE_FINDINGS[1]!],
+    });
+    expect(decision.body).toContain("## Plain-English overview");
+    expect(decision.body).toContain("## What in the proposal causes this");
+    expect(decision.body).toContain("## Thought process & analysis");
+    expect(decision.body).toContain("## Tradeoffs & options to weigh");
+    expect(decision.body).toContain("<!-- shrincs-proposal-slug: decision/empty-store-policy -->");
+    expect(lintMirrorText(decision.body)).toEqual([]);
   });
 });
